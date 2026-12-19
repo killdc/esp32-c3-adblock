@@ -164,10 +164,9 @@ One USB flash to get going — after that, **firmware and blocklist both update 
 # 1. copy the secrets template (gitignored, stays local) and edit it:
 #    - WIFI_SSID / WIFI_PASS are optional — leave the placeholders and use the
 #      on-device setup portal instead (below).
-#    - WEB_USER / WEB_PASS / OTA_PASS are NOT optional: they gate the dashboard's
-#      state-changing endpoints (/ban, /addblock, /upload, /update, /setupdate,
-#      /forgetwifi) and network OTA. Pick real values — these used to be wide
-#      open to anyone on the LAN.
+#    - Dashboard endpoints (/ban, /addblock, /upload, /update, /setupdate,
+#      /forgetwifi) and OTA are intentionally unauthenticated — see "Security"
+#      below. Only deploy on a trusted LAN.
 cp src/secrets.example.h src/secrets.h
 #    then edit src/secrets.h
 
@@ -235,50 +234,32 @@ single-app partition table (no firmware OTA). Pick your tradeoff in `partitions.
 
 ## Security
 
-The dashboard's read-only view (`/`, `/stats.json`) stays open, but every
-state-changing endpoint requires **HTTP Basic Auth** (`WEB_USER`/`WEB_PASS` from
-`secrets.h`):
+**The dashboard and OTA are unauthenticated by design.** Every endpoint —
+including `/upload`, `/update`, `/ban`, `/forgetwifi`, `/setupdate` and
+`/fetchnow` — accepts requests with no login and no CSRF header, so browser
+and command-line uploads work without any credentials:
 
-- `/ban`, `/addblock`, `/unblock`, `/forgetwifi`
-- `/upload`, `/update` (blocklist and firmware OTA)
-- `/setupdate`, `/fetchnow`
+```bash
+# blocklist upload, no auth:
+curl -F f=@blocklist.bin http://c3adblock.local/upload
+# firmware OTA, no auth:
+curl -F f=@firmware.bin http://c3adblock.local/update
+```
 
 Network OTA (`ArduinoOTA`, e.g. `pio run -t upload --upload-port c3adblock.local
---upload-protocol espota`) requires `OTA_PASS` from the same file.
+--upload-protocol espota`) likewise needs no password.
 
-Without this, anyone who could reach the device on the LAN could reflash it
-with arbitrary firmware or rewrite the blocklist with zero credentials — worth
-knowing given the device sits in the path of every DNS query on your network.
-Custom blocked-domain names are also HTML-escaped before being rendered on the
+**Tradeoff — read this before deploying.** Anyone who can reach the device on
+the LAN can reflash it with arbitrary firmware, rewrite the blocklist, or kick
+it back into setup mode — worth knowing given the device sits in the path of
+every DNS query on your network. A webpage you visit can also trigger those
+endpoints via plain `<img>`/`<form>` requests (drive-by CSRF). Only run this on
+a trusted LAN, ideally one you control and that has no untrusted clients.
+Everything is plain HTTP on :80 — this chip has no realistic budget for TLS.
+
+Custom blocked-domain names are HTML-escaped before being rendered on the
 dashboard, closing a stored-XSS path where a domain string containing markup
 (added via `/addblock`) would otherwise execute in the viewing browser.
-
-**Basic Auth here is a LAN-trust-boundary control, not encryption.** Everything
-is plain HTTP on :80 — this chip has no realistic budget to run a TLS server.
-Basic Auth credentials are base64 (not encrypted) and sent on every authenticated
-request; anyone who can already sniff your LAN traffic (open/guest WiFi, ARP
-spoofing) can read them off the wire. This hardens against the common case —
-another device on your network hitting the API with no credentials at all, or a
-browser tab CSRF'ing it — not against an on-path network attacker.
-
-**CSRF via cached Basic Auth:** browsers auto-attach cached Basic Auth
-credentials to *any* subsequent request to an already-authenticated origin —
-including one triggered by a totally unrelated page the same browser visits
-later (e.g. `<img src="http://c3adblock.local/forgetwifi">`, no JS required).
-That would let any webpage silently drive this API once you've logged into the
-dashboard once, regardless of who's on your LAN. Every mutating endpoint above
-now also requires a custom `X-Requested-With: c3-adblock` header, which a plain
-`<img>`/auto-submitted `<form>` CSRF can't attach (only same-origin `fetch()`
-can, which is what the dashboard's own JS does) — this is why `/forgetwifi` is
-no longer a bare URL you can visit directly; use the dashboard button instead.
-
-**Default credentials:** if `secrets.h` still has the placeholder
-`CHANGE_ME_WEB_PASSWORD` / `CHANGE_ME_OTA_PASSWORD` values from
-`secrets.example.h`, the device boots with a "password" that's public (it's
-sitting in this repo's example file). The firmware logs a warning over serial
-and shows a banner on the dashboard when this is the case — but it will still
-boot and run, so don't skip setting real values in `secrets.h` before trusting
-this on a network you don't fully control.
 
 Out of scope for now: the WiFi setup portal's access point (`C3-AdBlock-XXXX`)
 is still open (unencrypted) by design — it needs to be joinable without knowing
