@@ -43,11 +43,18 @@ ESP32-S3 these hashes hold **~2.7M domains** vs ~466k for strings in 8 MB of
 PSRAM. Hashes in flash beat strings in PSRAM basically everywhere; the C3 just
 makes it undeniable.
 
+**Optional speedup on PSRAM-equipped chips:** on ESP32 / ESP32-S3 targets with
+PSRAM, the whole sorted hash table (5 bytes per domain) is copied into PSRAM at
+boot and binary-searched in memory — no LittleFS seek/read per lookup. The flash
+format stays identical, so the C3 / ESP8266 path is unchanged and boards without
+PSRAM silently fall back to the flash index. See [ESP32-S3 notes](#esp32-s3-notes).
+
 ## Hardware
 
 - Any **ESP32-C3** board (tested on a C3 SuperMini), 4 MB flash, **no PSRAM needed**
 - Any **ESP32-S3** board (e.g. DevKitC-1 / S3 SuperMini), 4 MB flash, **no PSRAM needed**:
-  `pio run -e s3 -t upload` and `pio run -e s3 -t uploadfs` — see [ESP32-S3 notes](#esp32-s3-notes)
+  `pio run -e s3 -t upload` and `pio run -e s3 -t uploadfs` — on modules with 2 MB
+  QSPI PSRAM the blocklist is cached in PSRAM for faster lookups — see [ESP32-S3 notes](#esp32-s3-notes)
 - Classic **ESP32** (DevKit / WROOM, 4 MB) also builds: `pio run -e esp32dev -t upload` and `pio run -e esp32dev -t uploadfs` (confirmed on real hardware in #40; the C3 is the main tested target). Its temperature reading is uncalibrated, so treat it as approximate.
 - **ESP8266** (NodeMCU / D1 mini / any ESP8266EX with 4 MB flash) also builds: `pio run -e esp8266 -t upload` — see [ESP8266 notes](#esp8266-notes) for what changes
 - Power it from a **stable USB source** (a phone charger or your router's USB port).
@@ -57,8 +64,37 @@ makes it undeniable.
 
 ### ESP32-S3 notes
 
-The S3 is a first-class build target (`-e s3`); the blocker itself needs no PSRAM
-and the code is shared with the C3 build.
+The S3 is a first-class build target (`-e s3`); the code is shared with the C3
+build and PSRAM is **optional**.
+
+#### PSRAM acceleration (2 MB QSPI)
+
+The `s3` environment sets `board_build.arduino.memory_type = qio_qspi` and
+`-DBOARD_HAS_PSRAM`, which enables the 2 MB Quad/QSPI PSRAM on common S3 modules.
+At boot `loadBlocklistToPsram()` copies the entire sorted hash table into PSRAM
+(`ps_malloc`) and `inFlash()` becomes a pure in-memory `lower_bound` — no
+LittleFS seek + ~18 flash reads per query. With the 148,351-domain list that's
+~742 KB of PSRAM, leaving ~1.3 MB free. The list is reloaded after every
+blocklist OTA/fetch, so the cache never goes stale.
+
+How to tell it worked (serial @115200):
+
+```
+[psram] blocklist in PSRAM: 148351 hashes, 741755 bytes (free 1353331)
+[mem] PSRAM size 2095087, free 1353331, blocklist-in-PSRAM yes
+```
+
+`/stats.json` also exposes `psram`, `psfree` and `blram` (true when the PSRAM
+path is active), and the dashboard shows it in the system table. If PSRAM is
+absent, too small (needs list size + 64 KB headroom) or allocation fails, the
+firmware logs `[psram] ... using flash index` and keeps the original flash-index
+path — no brick, no config change needed.
+
+> ⚠️ **`qio_opi` is wrong for these modules.** They use Quad (QSPI) PSRAM, not
+> Octal. Setting OPI makes the bootloader fail with
+> `opi psram: PSRAM ID read error ... wrong PSRAM line mode`; the app still boots
+> (fallback works) but `psram` reports 0 and the speedup is lost. The SDK config
+> for this core is `CONFIG_SPIRAM_MODE_QUAD=y`.
 
 A ready-to-flash package for a 4 MB ESP32-S3 is included:
 [`firmware/esp32-s3-adblock-flash.zip`](firmware/esp32-s3-adblock-flash.zip)

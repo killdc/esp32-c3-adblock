@@ -75,6 +75,16 @@ static uint8_t cacheRes[CACHE_SIZE];
 static uint8_t cacheValid[CACHE_SIZE];
 static uint8_t rangeBuf[MAX_RANGE * HASH_BYTES];
 
+// ---- PSRAM-resident blocklist (ESP32 / ESP32-S3 with PSRAM) ----
+// When PSRAM is available we copy the whole sorted hash table into it once and
+// binary-search it in memory. That removes the per-query LittleFS seek+read that
+// dominates latency on the flash path, so lookups drop to sub-millisecond. If
+// PSRAM is missing or too small we silently keep the flash index path below.
+#if !defined(ESP8266)
+static uint8_t* psBlocklist = nullptr;
+static bool     psramList = false;      // true = psBlocklist holds the live table
+#endif
+
 #ifndef MAX_CLIENTS
 #define MAX_CLIENTS 96
 #endif
@@ -126,7 +136,40 @@ static inline void packHash(uint64_t h, uint8_t* b) {
   for (int k = 0; k < HASH_BYTES; k++) { b[k] = (uint8_t)h; h >>= 8; }
 }
 
+#if !defined(ESP8266)
+// Copy the live blocklist into PSRAM. Safe to call on every list swap: frees any
+// previous copy first and only flips psramList on a fully successful read.
+static void loadBlocklistToPsram() {
+  psramList = false;
+  if (psBlocklist) { free(psBlocklist); psBlocklist = nullptr; }
+  if (!blocklist || numHashes == 0) return;
+  if (!psramFound()) { Serial.println("[psram] none detected — using flash index"); return; }
+  size_t need = (size_t)numHashes * HASH_BYTES;
+  size_t freePs = ESP.getFreePsram();
+  if (freePs < need + 65536) {          // keep ~64 KB PSRAM headroom
+    Serial.printf("[psram] need %u+64K, have %u — using flash index\n", (unsigned)need, (unsigned)freePs);
+    return;
+  }
+  uint8_t* p = (uint8_t*)ps_malloc(need);
+  if (!p) { Serial.println("[psram] alloc failed — using flash index"); return; }
+  blocklist.seek(0);
+  size_t got = blocklist.read(p, need);
+  if (got != need) {
+    Serial.printf("[psram] short read %u/%u — using flash index\n", (unsigned)got, (unsigned)need);
+    free(p); return;
+  }
+  psBlocklist = p;
+  psramList = true;
+  Serial.printf("[psram] blocklist in PSRAM: %u hashes, %u bytes (free %u)\n",
+                numHashes, (unsigned)need, (unsigned)ESP.getFreePsram());
+}
+#endif
+
 static void buildFlashIndex() {
+  for (int i = 0; i < CACHE_SIZE; i++) cacheValid[i] = 0;
+#if !defined(ESP8266)
+  if (psramList) return;                // no flash index needed when the table is in PSRAM
+#endif
   if (!blocklist || numHashes == 0) return;
   for (int i = 0; i < INDEX_ENTRIES; i++) {
     uint32_t pos = (uint32_t)((uint64_t)i * (numHashes - 1) / (INDEX_ENTRIES - 1));
@@ -138,6 +181,19 @@ static void buildFlashIndex() {
 
 static bool inFlash(uint64_t h) {
   if (numHashes == 0) return false;
+#if !defined(ESP8266)
+  if (psramList) {
+    // lower_bound over the PSRAM-resident sorted table — pure memory access,
+    // no flash reads. Returns whether h is present.
+    uint32_t lo = 0, hi = numHashes;              // search [lo, hi)
+    while (lo < hi) {
+      uint32_t mid = lo + (hi - lo) / 2;
+      uint64_t v = unpackHash(psBlocklist + (size_t)mid * HASH_BYTES);
+      if (v < h) lo = mid + 1; else hi = mid;
+    }
+    return lo < numHashes && unpackHash(psBlocklist + (size_t)lo * HASH_BYTES) == h;
+  }
+#endif
   uint64_t first = unpackHash(blIndex[0]);
   uint64_t last  = unpackHash(blIndex[INDEX_ENTRIES - 1]);
   if (h < first || h > last) return false;
@@ -419,7 +475,12 @@ static void handleStats() {
     j += (i ? "," : ""); j += "{\"ip\":\"" + ip.toString() + "\",\"mac\":\"" + macStr(c.mac) + "\",\"blocked\":" + c.blocked + ",\"allowed\":" + c.allowed + ",\"banned\":" + (c.banned?"true":"false") + "}"; }
   j += "],\"custom\":[";
   for (int i = 0; i < numCustom; i++) { j += (i ? "," : ""); j += "\"" + jesc(customDom[i]) + "\""; }
-  j += "]}";
+  j += "]";
+#if !defined(ESP8266)
+  j += ",\"psram\":" + String(ESP.getPsramSize()) + ",\"psfree\":" + String(ESP.getFreePsram()) +
+       ",\"blram\":" + (psramList ? "true" : "false");
+#endif
+  j += "}";
   web.send(200, "application/json", j);
 }
 // Authentication was intentionally removed: every endpoint is open so browser
@@ -439,6 +500,9 @@ static void handleBan() {
 static void reopenBlocklist() {
   blocklist = LittleFS.open(BLOCKLIST_PATH, "r");
   numHashes = blocklist ? blocklist.size() / HASH_BYTES : 0;
+#if !defined(ESP8266)
+  loadBlocklistToPsram();
+#endif
   buildFlashIndex();
 }
 static size_t fsFree() {
@@ -745,11 +809,19 @@ void setup() {
   if (blocklist) {
     numHashes = blocklist.size() / HASH_BYTES;
     Serial.printf("blocklist: %u domains\n", numHashes);
+#if !defined(ESP8266)
+    loadBlocklistToPsram();
+#endif
     buildFlashIndex();
   }
   loadCustom(); loadBanned(); loadUpdateCfg(); upstreamLoad();
   Serial.printf("custom: %d, banned: %d\n", numCustom, numBanned);
   Serial.printf("[mem] free heap %u bytes\n", (unsigned)ESP.getFreeHeap());
+#if !defined(ESP8266)
+  Serial.printf("[mem] PSRAM size %u, free %u, blocklist-in-PSRAM %s\n",
+                (unsigned)ESP.getPsramSize(), (unsigned)ESP.getFreePsram(),
+                psramList ? "yes" : "no");
+#endif
 
   // Hold BOOT at power-on to wipe saved WiFi and force the setup portal.
 #if defined(ESP8266)
