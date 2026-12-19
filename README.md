@@ -60,6 +60,13 @@ makes it undeniable.
 The S3 is a first-class build target (`-e s3`); the blocker itself needs no PSRAM
 and the code is shared with the C3 build.
 
+A ready-to-flash package for a 4 MB ESP32-S3 is included:
+[`firmware/esp32-s3-adblock-flash.zip`](firmware/esp32-s3-adblock-flash.zip)
+(with [`*.sha256`](firmware/esp32-s3-adblock-flash.zip.sha256) for integrity checking).
+It contains the bootloader, partition table, `boot_app0`, application image and a
+`flash.py` helper — see `README.txt` inside the archive for the exact `esptool.py`
+commands. Build from source instead if you want to change the settings or credentials.
+
 ```bash
 pio run -e s3 -t upload
 pio run -e s3 -t uploadfs
