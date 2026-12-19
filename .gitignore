@@ -18,4 +18,7 @@ src/secrets.h
 # Backups / scratch
 *.bak
 
+# Local verification build config (network-restricted fallback)
+platformio.local.ini
+
 __pycache__/

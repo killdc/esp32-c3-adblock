@@ -3,7 +3,8 @@
 [日本語 README](README_JP.md)
 
 A **Pi-hole-style DNS ad-blocker** that runs on a **$2 ESP32-C3** — *no PSRAM required*.
-Also builds for the **ESP8266** (NodeMCU / D1 mini, 4 MB flash) — see [ESP8266 notes](#esp8266-notes).
+Also builds for the **ESP32-S3**, classic **ESP32** and **ESP8266** (NodeMCU / D1 mini,
+4 MB flash) — see [ESP32-S3 notes](#esp32-s3-notes) and [ESP8266 notes](#esp8266-notes).
 
 > 📰 Featured on [Tom's Hardware](https://www.tomshardware.com/networking/clever-hacker-fits-537-000-domains-in-a-tiny-usd5-esp32-ad-blocking-dongle-firmware-uses-only-around-50kb-of-ram-and-can-answer-blocked-lookups-in-10-milliseconds), [XDA Developers](https://www.xda-developers.com/this-tiny-esp32-powered-gadget-blocks-537000-domains-only-uses-50kb-of-ram/), and [Korben](https://korben.info/en/half-million-ad-blocking-domains-50kb-ram-esp32.html).
 
@@ -45,12 +46,37 @@ makes it undeniable.
 ## Hardware
 
 - Any **ESP32-C3** board (tested on a C3 SuperMini), 4 MB flash, **no PSRAM needed**
+- Any **ESP32-S3** board (e.g. DevKitC-1 / S3 SuperMini), 4 MB flash, **no PSRAM needed**:
+  `pio run -e s3 -t upload` and `pio run -e s3 -t uploadfs` — see [ESP32-S3 notes](#esp32-s3-notes)
 - Classic **ESP32** (DevKit / WROOM, 4 MB) also builds: `pio run -e esp32dev -t upload` and `pio run -e esp32dev -t uploadfs` (confirmed on real hardware in #40; the C3 is the main tested target). Its temperature reading is uncalibrated, so treat it as approximate.
 - **ESP8266** (NodeMCU / D1 mini / any ESP8266EX with 4 MB flash) also builds: `pio run -e esp8266 -t upload` — see [ESP8266 notes](#esp8266-notes) for what changes
 - Power it from a **stable USB source** (a phone charger or your router's USB port).
   Cheap/loose USB-C→A adapters can brown out the radio during WiFi transmit.
 - A **USB-A → USB-C dongle** lets it plug straight into the spare USB port on the
   back of most routers — no power supply, no extra box.
+
+### ESP32-S3 notes
+
+The S3 is a first-class build target (`-e s3`); the blocker itself needs no PSRAM
+and the code is shared with the C3 build.
+
+```bash
+pio run -e s3 -t upload
+pio run -e s3 -t uploadfs
+pio device monitor -e s3
+```
+
+- **USB:** `Serial` goes over the S3's native USB CDC (GPIO19/20). On boards with
+  both a USB-C and a UART header, use the native USB port for flashing/monitoring.
+- **Flash layout:** the same 4 MB dual-OTA `partitions.csv` as the C3 (two 1.3125 MB
+  app slots + ~1.3125 MB LittleFS). Boards with 8/16 MB flash can enlarge the slots
+  in `partitions.csv`; the 4 MB layout works on them unchanged.
+- **BOOT button:** GPIO0 on DevKitC-1 / SuperMini boards. Hold it at power-on to
+  clear saved WiFi and open the setup portal, same as on the C3.
+- **Names:** to keep existing setups working, the S3 build uses the same
+  `c3adblock.local` dashboard name and `C3-AdBlock-XXXX` setup AP as the C3 build.
+- **TX power:** the C3 SuperMini antenna retry is C3-only; on an S3 with a poor
+  antenna, pin a level with `-DWIFI_TX_POWER=WIFI_POWER_8_5dBm` in `build_flags`.
 
 ### ESP8266 notes
 
@@ -144,7 +170,7 @@ python3 tools/build_blocklist.py data/blocklist.bin
 
 # 3. flash firmware + the blocklist filesystem (the one and only USB flash)
 pio run -t upload
-pio run -t uploadfs          # classic ESP32: add -e esp32dev to BOTH commands
+pio run -t uploadfs          # ESP32-S3: add -e s3 to BOTH commands; classic ESP32: -e esp32dev
 
 # 4. watch it boot, note the IP / open the dashboard
 pio device monitor          # -> http://c3adblock.local
@@ -189,8 +215,9 @@ The dashboard at **http://c3adblock.local** does it all:
   on a schedule. A fresh default list is rebuilt **every Monday** by GitHub Actions and
   published at a stable URL, so pasting this once keeps a device current on its own:
   `https://github.com/M-Abozaid/esp32-c3-adblock/releases/download/blocklist/blocklist.bin`
-- **Firmware** — upload `.pio/build/c3/firmware.bin` under *Firmware → OTA update*; the
-  device verifies it and reboots into the new image. Or push over WiFi from the CLI:
+- **Firmware** — upload `.pio/build/c3/firmware.bin` (or `.pio/build/s3/firmware.bin`
+  on an S3) under *Firmware → OTA update*; the device verifies it and reboots into
+  the new image. Or push over WiFi from the CLI:
   ```bash
   pio run -t upload --upload-port c3adblock.local --upload-protocol espota
   ```

@@ -1,4 +1,5 @@
-// C3 AdBlock — DNS sinkhole + web dashboard for the ESP32-C3 (no PSRAM).
+// C3 AdBlock — DNS sinkhole + web dashboard for ESP32-C3 / ESP32-S3 / ESP32 /
+// ESP8266 (no PSRAM required on any target).
 // Blocklist = sorted 40-bit FNV-1a hashes in flash, binary-searched.
 // Dashboard at http://c3adblock.local : per-client stats, system info,
 // ban clients, add custom block domains. All control state persisted to flash.
@@ -765,6 +766,9 @@ static void startConfigPortal() {
 void setup() {
   Serial.begin(115200); delay(300);
   Serial.println("\n[c3-adblock] booting");
+#ifndef ESP8266
+  Serial.printf("[chip] %s rev %u\n", ESP.getChipModel(), (unsigned)ESP.getChipRevision());
+#endif
 #if defined(ESP8266)
   if (!LittleFS.begin()) Serial.println("LittleFS FAILED");  // ESP8266's begin() takes no args and auto-formats
 #else
@@ -785,6 +789,8 @@ void setup() {
   const int BOOT_PIN = 0;     // ESP8266 FLASH button (GPIO0)
 #elif CONFIG_IDF_TARGET_ESP32C3
   const int BOOT_PIN = 9;     // C3 BOOT button
+#elif CONFIG_IDF_TARGET_ESP32S3
+  const int BOOT_PIN = 0;     // S3 DevKitC-1 / SuperMini BOOT button
 #else
   const int BOOT_PIN = 0;     // classic ESP32 BOOT button (GPIO9 is a flash pin there)
 #endif
